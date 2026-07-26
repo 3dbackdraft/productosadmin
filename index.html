@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#4d1d93">
+  <title>Productos · 3D Backdraft</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="index.html" aria-label="Gestión de productos 3D Backdraft">
+      <img src="logo-3d-backdraft.png" alt="">
+      <span><strong>3D Backdraft</strong><small>Gestión de productos</small></span>
+    </a>
+    <span class="ghost">Panel interno</span>
+  </header>
+
+  <main>
+    <section class="hero">
+      <p class="eyebrow">Inventario conectado</p>
+      <h1>Agregar producto</h1>
+      <p>Cargá una pieza una sola vez. El sistema genera su código, crea la carpeta de fotos y la deja disponible para el catálogo.</p>
+    </section>
+
+    <div class="layout">
+      <form id="product-form" class="panel">
+        <div class="section-title">
+          <div><span class="step">1</span><h2>Información de la pieza</h2></div>
+          <span class="required-note">* Obligatorio</span>
+        </div>
+
+        <div class="grid">
+          <label>Categoría *
+            <input name="categoria" list="categorias" required placeholder="Ej. Juegos de mesa">
+            <datalist id="categorias">
+              <option>Escarapelas</option><option>Llaveros</option>
+              <option>Decoración</option><option>Juegos de mesa</option>
+            </datalist>
+          </label>
+          <label>Nombre del producto *
+            <input name="producto" required placeholder="Ej. Rompecabezas numérico 4×4">
+          </label>
+          <label>Cantidad por pack *
+            <input name="cantidadPack" type="number" min="1" value="1" required>
+          </label>
+          <label>Material *
+            <select name="material" required>
+              <option value="PLA">PLA</option>
+              <option value="PETG">PETG</option>
+              <option value="TPU">TPU</option>
+              <option value="Resina">Resina</option>
+              <option value="Otro">Otro</option>
+            </select>
+          </label>
+          <label>Tamaño
+            <input name="tamano" placeholder="Ej. 12 × 8 × 3 cm">
+          </label>
+          <label>Archivo STL
+            <input name="stl" type="url" placeholder="https://...">
+          </label>
+          <label class="wide">Descripción para el catálogo *
+            <textarea name="descripcion" rows="4" required placeholder="Contá brevemente qué es, para qué sirve y qué incluye."></textarea>
+          </label>
+        </div>
+
+        <div class="section-title separated">
+          <div><span class="step">2</span><h2>Precio</h2></div>
+        </div>
+        <div class="grid price-grid">
+          <label>Precio de costo
+            <span class="money"><b>$</b><input name="precioCosto" type="number" min="0" step="0.01" value="0"></span>
+          </label>
+          <label>Multiplicador
+            <input name="beneficio" type="number" min="0" step="0.01" value="1.2">
+          </label>
+          <label>Precio sugerido
+            <output id="suggested-price">$ 0</output>
+          </label>
+          <label>Precio de venta *
+            <span class="money"><b>$</b><input name="precioVenta" type="number" min="0" step="0.01" required></span>
+          </label>
+        </div>
+
+        <div class="section-title separated">
+          <div><span class="step">3</span><h2>Fotos</h2></div>
+        </div>
+        <label class="dropzone" id="dropzone">
+          <input id="photos" name="photos" type="file" accept="image/*" multiple>
+          <span class="upload-icon">＋</span>
+          <strong>Elegí o arrastrá las fotos</strong>
+          <small>La primera será la foto principal. Podés cambiar el orden antes de guardar.</small>
+        </label>
+        <div id="photo-preview" class="photo-preview" aria-live="polite"></div>
+
+        <div class="options">
+          <label class="check"><input name="destacado" type="checkbox"> Mostrar como producto destacado</label>
+          <label>Estado
+            <select name="estado">
+              <option value="Disponible">Disponible</option>
+              <option value="Oculto">Oculto</option>
+            </select>
+          </label>
+        </div>
+
+        <div id="status" class="status" role="status"></div>
+        <button class="primary" type="submit">Guardar producto</button>
+      </form>
+
+      <aside>
+        <section class="info-card">
+          <span class="info-icon">✓</span>
+          <h2>Condiciones generales</h2>
+          <ul>
+            <li>Todos los productos son personalizables.</li>
+            <li>Colores a elección.</li>
+            <li>Disponibilidad permanente.</li>
+            <li>Producción estimada: 3 días.</li>
+          </ul>
+        </section>
+        <section class="info-card compact">
+          <p class="eyebrow">Código automático</p>
+          <strong>Próximo código</strong>
+          <span id="next-code">3DB-…</span>
+          <small>El código definitivo lo asigna la planilla para evitar duplicados.</small>
+        </section>
+      </aside>
+    </div>
+  </main>
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
