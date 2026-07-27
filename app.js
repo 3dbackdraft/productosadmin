@@ -72,7 +72,6 @@ form.addEventListener("submit",async event=>{
   statusBox.textContent = "Guardando producto y preparando sus fotos…";
   try{
     const values = Object.fromEntries(new FormData(form).entries());
-    values.destacado = form.elements.destacado.checked;
     values.precioSugerido = (Number(values.precioCosto)||0)*(Number(values.beneficio)||0);
     const images = await Promise.all(selectedPhotos.map(fileToPayload));
     const response = await fetch(apiUrl,{
