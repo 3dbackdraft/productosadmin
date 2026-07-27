@@ -1,8 +1,6 @@
 const SETTINGS = {
-  // Copiar el ID de la URL de la planilla:
-  // https://docs.google.com/spreadsheets/d/ESTE_ES_EL_ID/edit
-  SPREADSHEET_ID: 'PEGAR_ID_DE_LA_PLANILLA',
-  SHEET_NAME: 'Productos',
+  SPREADSHEET_ID: '15VR06OYW5I0cEFyFP1fVxZF6WuQ-SB5d6W4AKyYJM5o',
+  SHEET_NAME: 'PRODUCTOS',
   CATALOG_FOLDER_ID: '1FImExDE_nqe3pomqnLNSrzmQ0sAqaETG',
   CODE_PREFIX: '3DB-',
   DEFAULT_LEAD_TIME: '3 días'
@@ -47,6 +45,196 @@ function setup() {
   sheet.getRange(1,1,1,HEADERS.length)
     .setBackground('#60bc48').setFontWeight('bold').setFontColor('#241036');
   sheet.autoResizeColumns(1,HEADERS.length);
+}
+
+/**
+ * Ejecutar una sola vez para crear las carpetas de todas las filas
+ * que ya existen en PRODUCTOS y escribir sus enlaces en FOTOS.
+ *
+ * Si una fila ya tiene un enlace en FOTOS, no se modifica.
+ * Si la carpeta ya existe en Drive, se reutiliza.
+ */
+function crearCarpetasParaProductosExistentes() {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+
+  try {
+    const sheet = getSheet_();
+    ensureHeaders_(sheet);
+
+    const lastRow = sheet.getLastRow();
+    if (lastRow < 2) {
+      SpreadsheetApp.getActive().toast(
+        'No hay productos para procesar.',
+        '3D Backdraft',
+        5
+      );
+      return;
+    }
+
+    const parent = DriveApp.getFolderById(SETTINGS.CATALOG_FOLDER_ID);
+    const rows = sheet
+      .getRange(2, 1, lastRow - 1, HEADERS.length)
+      .getDisplayValues();
+
+    let created = 0;
+    let reused = 0;
+    let skipped = 0;
+
+    rows.forEach((row, index) => {
+      const sheetRow = index + 2;
+      const code = String(row[0] || '').trim();
+      const productName = String(row[2] || '').trim();
+      const currentFolderUrl = String(row[8] || '').trim();
+
+      if (!code || !productName) {
+        skipped++;
+        return;
+      }
+
+      if (currentFolderUrl) {
+        skipped++;
+        return;
+      }
+
+      const folderName = sanitize_(`${code} - ${productName}`);
+      const matchingFolders = parent.getFoldersByName(folderName);
+      let productFolder;
+
+      if (matchingFolders.hasNext()) {
+        productFolder = matchingFolders.next();
+        reused++;
+      } else {
+        productFolder = parent.createFolder(folderName);
+        created++;
+      }
+
+      try {
+        productFolder.setSharing(
+          DriveApp.Access.ANYONE_WITH_LINK,
+          DriveApp.Permission.VIEW
+        );
+      } catch (_) {
+        // Algunas cuentas administradas no permiten enlaces públicos.
+      }
+
+      const linkedText = SpreadsheetApp.newRichTextValue()
+        .setText('Abrir fotos')
+        .setLinkUrl(productFolder.getUrl())
+        .build();
+
+      sheet.getRange(sheetRow, 9).setRichTextValue(linkedText);
+    });
+
+    SpreadsheetApp.getActive().toast(
+      `Creadas: ${created} · Reutilizadas: ${reused} · Omitidas: ${skipped}`,
+      'Carpetas procesadas',
+      10
+    );
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/**
+ * Revisa las carpetas vinculadas en FOTOS y completa Foto principal.
+ * Prioriza un archivo cuyo nombre contenga "01-PRINCIPAL"; si no existe,
+ * utiliza la primera imagen por orden alfabético.
+ */
+function sincronizarFotosPrincipales() {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+
+  try {
+    const sheet = getSheet_();
+    ensureHeaders_(sheet);
+    const lastRow = sheet.getLastRow();
+    if (lastRow < 2) return;
+
+    const rows = sheet
+      .getRange(2, 1, lastRow - 1, HEADERS.length)
+      .getDisplayValues();
+
+    let updated = 0;
+
+    rows.forEach((row, index) => {
+      const folderUrl = String(row[8] || '').trim();
+      if (!folderUrl) return;
+
+      const folderId = extractDriveId_(folderUrl);
+      if (!folderId) return;
+
+      let folder;
+      try {
+        folder = DriveApp.getFolderById(folderId);
+      } catch (_) {
+        return;
+      }
+
+      const files = [];
+      const iterator = folder.getFiles();
+
+      while (iterator.hasNext()) {
+        const file = iterator.next();
+        if (String(file.getMimeType()).indexOf('image/') === 0) {
+          files.push(file);
+        }
+      }
+
+      if (!files.length) return;
+
+      files.sort((a, b) => {
+        const aName = a.getName().toUpperCase();
+        const bName = b.getName().toUpperCase();
+        const aPrincipal = aName.indexOf('01-PRINCIPAL') !== -1 ? 0 : 1;
+        const bPrincipal = bName.indexOf('01-PRINCIPAL') !== -1 ? 0 : 1;
+        return aPrincipal - bPrincipal || aName.localeCompare(bName);
+      });
+
+      const principal = files[0];
+      try {
+        principal.setSharing(
+          DriveApp.Access.ANYONE_WITH_LINK,
+          DriveApp.Permission.VIEW
+        );
+      } catch (_) {
+        // Algunas cuentas administradas no permiten enlaces públicos.
+      }
+
+      sheet.getRange(index + 2, 15).setValue(principal.getUrl());
+      updated++;
+    });
+
+    sheet.getParent().toast(
+      `Fotos principales actualizadas: ${updated}`,
+      'Catálogo',
+      8
+    );
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/**
+ * Ejecutar una sola vez si se desea revisar las carpetas cada hora.
+ */
+function instalarSincronizacionAutomatica() {
+  ScriptApp.getProjectTriggers()
+    .filter(trigger =>
+      trigger.getHandlerFunction() === 'sincronizarFotosPrincipales'
+    )
+    .forEach(trigger => ScriptApp.deleteTrigger(trigger));
+
+  ScriptApp.newTrigger('sincronizarFotosPrincipales')
+    .timeBased()
+    .everyHours(1)
+    .create();
+
+  SpreadsheetApp.openById(SETTINGS.SPREADSHEET_ID).toast(
+    'Sincronización automática instalada.',
+    'Catálogo',
+    8
+  );
 }
 
 function addProduct_(product, images) {
@@ -110,9 +298,6 @@ function listProducts_() {
 }
 
 function getSheet_() {
-  if (SETTINGS.SPREADSHEET_ID === 'PEGAR_ID_DE_LA_PLANILLA') {
-    throw new Error('Configurá SPREADSHEET_ID en Apps Script.');
-  }
   const spreadsheet = SpreadsheetApp.openById(SETTINGS.SPREADSHEET_ID);
   return spreadsheet.getSheetByName(SETTINGS.SHEET_NAME) ||
     spreadsheet.insertSheet(SETTINGS.SHEET_NAME);
@@ -140,6 +325,10 @@ function getNextCode_(providedSheet) {
 function driveImageUrl_(url) {
   const match = String(url||'').match(/[-\w]{25,}/);
   return match ? `https://drive.google.com/thumbnail?id=${match[0]}&sz=w1200` : '';
+}
+function extractDriveId_(url) {
+  const match = String(url || '').match(/[-\w]{25,}/);
+  return match ? match[0] : '';
 }
 function extensionFor_(mime) { return ({'image/jpeg':'jpg','image/png':'png','image/webp':'webp','image/gif':'gif'})[mime] || 'jpg'; }
 function parseMoney_(value) { return Number(String(value||'0').replace(/[^\d,-]/g,'').replace(/\./g,'').replace(',','.')) || 0; }
