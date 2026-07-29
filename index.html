@@ -19,12 +19,24 @@
   <main>
     <section class="hero">
       <p class="eyebrow">Inventario conectado</p>
-      <h1>Agregar producto</h1>
-      <p>Cargá una pieza una sola vez. El sistema genera su código, crea la carpeta de fotos y la deja disponible para el catálogo.</p>
+      <h1 id="page-title">Gestionar productos</h1>
+      <p>Agregá una pieza nueva o editá un producto existente, incluidos sus datos, precios y fotografías.</p>
     </section>
 
     <div class="layout">
       <form id="product-form" class="panel">
+        <div class="mode-switch" role="group" aria-label="Acción sobre productos">
+          <button id="mode-add" class="mode-button active" type="button">＋ Agregar nuevo</button>
+          <button id="mode-edit" class="mode-button" type="button">✎ Editar existente</button>
+        </div>
+
+        <label id="existing-picker" class="existing-picker" hidden>
+          Elegí el producto que querés editar
+          <select id="existing-product">
+            <option value="">Seleccionar producto…</option>
+          </select>
+        </label>
+
         <div class="section-title">
           <div><span class="step">1</span><h2>Información de la pieza</h2></div>
           <span class="required-note">* Obligatorio</span>
@@ -37,6 +49,10 @@
               <option>Escarapelas</option><option>Llaveros</option>
               <option>Decoración</option><option>Juegos de mesa</option>
             </datalist>
+          </label>
+          <label>Subcategoría
+            <input name="subcategoria" list="subcategorias" placeholder="Ej. Rompecabezas">
+            <datalist id="subcategorias"></datalist>
           </label>
           <label>Nombre del producto *
             <input name="producto" required placeholder="Ej. Rompecabezas numérico 4×4">
@@ -85,11 +101,15 @@
         <div class="section-title separated">
           <div><span class="step">3</span><h2>Fotos</h2></div>
         </div>
+        <div id="existing-photos" class="existing-photos" hidden>
+          <strong>Fotos actuales</strong>
+          <div id="existing-photo-list" class="photo-preview"></div>
+        </div>
         <label class="dropzone" id="dropzone">
           <input id="photos" name="photos" type="file" accept="image/*" multiple>
           <span class="upload-icon">＋</span>
           <strong>Elegí o arrastrá las fotos</strong>
-          <small>La primera será la foto principal. Podés cambiar el orden antes de guardar.</small>
+          <small id="photo-help">La primera será la foto principal. Podés cambiar el orden antes de guardar.</small>
         </label>
         <div id="photo-preview" class="photo-preview" aria-live="polite"></div>
 

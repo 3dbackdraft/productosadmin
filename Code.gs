@@ -9,6 +9,7 @@ const SETTINGS = {
 const HEADERS = [
   'Código',
   'Categoría',
+  'Sub categoría',
   'Producto',
   'Unidad/Pack',
   'Descripción',
@@ -32,6 +33,14 @@ function doGet(e) {
     if (action === 'health') {
       return json_({ok: true, message: '3D Backdraft API activa'});
     }
+    if (action === 'images') {
+      return json_({
+        ok: true,
+        images: getProductImagesByCode_(
+          String(e.parameter.code || '')
+        )
+      });
+    }
     return json_({ok: true, products: listProducts_()});
   } catch (error) {
     return json_({ok: false, error: error.message});
@@ -45,13 +54,17 @@ function doPost(e) {
     const payload = JSON.parse(
       (e.postData && e.postData.contents) || '{}'
     );
-    if (payload.action !== 'addProduct') {
+    if (
+      payload.action !== 'addProduct' &&
+      payload.action !== 'updateProduct'
+    ) {
       throw new Error('Acción no válida.');
     }
-    return json_(addProduct_(
-      payload.product || {},
-      payload.images || []
-    ));
+    return json_(
+      payload.action === 'updateProduct'
+        ? updateProduct_(payload.product || {}, payload.images || [])
+        : addProduct_(payload.product || {}, payload.images || [])
+    );
   } catch (error) {
     return json_({ok: false, error: error.message});
   } finally {
@@ -64,21 +77,23 @@ function doPost(e) {
  */
 function setup() {
   const sheet = getSheet_();
-  ensureHeaders_(sheet);
+  migrateSchema_(sheet);
   sheet.setFrozenRows(1);
   sheet.getRange(1, 1, 1, HEADERS.length)
     .setBackground('#60bc48')
     .setFontWeight('bold')
     .setFontColor('#241036');
-  sheet.getRange('J:M').setNumberFormat('$ #,##0.00');
-  sheet.getRange('N:N').setNumberFormat('dd/MM/yyyy HH:mm');
+  sheet.getRange('K:N').setNumberFormat('$ #,##0.00');
+  sheet.getRange('O:O').setNumberFormat('dd/MM/yyyy HH:mm');
   sheet.autoResizeColumns(1, HEADERS.length);
   completarFechasFaltantes();
 }
 
 /**
- * Crea las carpetas de todas las filas que todavía no tienen enlace en FOTOS.
- * Si la carpeta ya existe, la reutiliza.
+ * Crea las carpetas faltantes y renombra las existentes con el formato:
+ * Código - Categoría - Producto
+ *
+ * Renombrar una carpeta no cambia su enlace ni elimina sus fotografías.
  */
 function crearCarpetasParaProductosExistentes() {
   const lock = LockService.getScriptLock();
@@ -86,7 +101,7 @@ function crearCarpetasParaProductosExistentes() {
 
   try {
     const sheet = getSheet_();
-    ensureHeaders_(sheet);
+    migrateSchema_(sheet);
     const lastRow = sheet.getLastRow();
     if (lastRow < 2) return;
 
@@ -96,27 +111,70 @@ function crearCarpetasParaProductosExistentes() {
     const rows = sheet
       .getRange(2, 1, lastRow - 1, HEADERS.length)
       .getDisplayValues();
+    const folderUrls = getFolderUrls_(sheet, 2, lastRow - 1);
 
     let created = 0;
     let reused = 0;
+    let renamed = 0;
     let skipped = 0;
 
     rows.forEach((row, index) => {
       const code = String(row[0] || '').trim();
-      const productName = String(row[2] || '').trim();
-      const currentFolderUrl = String(row[8] || '').trim();
+      const category = String(row[1] || '').trim();
+      const productName = String(row[3] || '').trim();
+      const currentFolderUrl = folderUrls[index];
 
-      if (!code || !productName || currentFolderUrl) {
+      if (!code || !category || !productName) {
         skipped++;
         return;
       }
 
-      const folderName = sanitize_(`${code} - ${productName}`);
-      const matching = parent.getFoldersByName(folderName);
-      const existed = matching.hasNext();
-      const folder = existed
-        ? matching.next()
-        : parent.createFolder(folderName);
+      const folderName = buildFolderName_(
+        code,
+        category,
+        productName
+      );
+      let folder = null;
+
+      // Primero se intenta recuperar la carpeta ya vinculada en FOTOS.
+      const linkedFolderId = extractDriveId_(currentFolderUrl);
+      if (linkedFolderId) {
+        try {
+          folder = DriveApp.getFolderById(linkedFolderId);
+          reused++;
+        } catch (_) {
+          folder = null;
+        }
+      }
+
+      // Si no hay vínculo válido, se busca una carpeta con el nombre nuevo.
+      if (!folder) {
+        const matching = parent.getFoldersByName(folderName);
+        if (matching.hasNext()) {
+          folder = matching.next();
+          reused++;
+        }
+      }
+
+      // También se reconoce el formato anterior para evitar duplicados.
+      if (!folder) {
+        const legacyName = sanitize_(`${code} - ${productName}`);
+        const legacyMatching = parent.getFoldersByName(legacyName);
+        if (legacyMatching.hasNext()) {
+          folder = legacyMatching.next();
+          reused++;
+        }
+      }
+
+      if (!folder) {
+        folder = parent.createFolder(folderName);
+        created++;
+      }
+
+      if (folder.getName() !== folderName) {
+        folder.setName(folderName);
+        renamed++;
+      }
 
       makeFolderPublic_(folder);
       const linkedText = SpreadsheetApp.newRichTextValue()
@@ -124,15 +182,13 @@ function crearCarpetasParaProductosExistentes() {
         .setLinkUrl(folder.getUrl())
         .build();
 
-      sheet.getRange(index + 2, 9).setRichTextValue(linkedText);
-      sheet.getRange(index + 2, 14).setValue(new Date());
+      sheet.getRange(index + 2, 10).setRichTextValue(linkedText);
+      sheet.getRange(index + 2, 15).setValue(new Date());
 
-      if (existed) reused++;
-      else created++;
     });
 
     sheet.getParent().toast(
-      `Carpetas procesadas. Nuevas: ${created} · Reutilizadas: ${reused} · Omitidas: ${skipped}`,
+      `Nuevas: ${created} · Renombradas: ${renamed} · Reutilizadas: ${reused} · Omitidas: ${skipped}`,
       '3D Backdraft',
       10
     );
@@ -150,10 +206,10 @@ function completarFechasFaltantes() {
   if (lastRow < 2) return;
 
   const productNames = sheet
-    .getRange(2, 3, lastRow - 1, 1)
+    .getRange(2, 4, lastRow - 1, 1)
     .getDisplayValues();
   const dates = sheet
-    .getRange(2, 14, lastRow - 1, 1)
+    .getRange(2, 15, lastRow - 1, 1)
     .getValues();
   const now = new Date();
   let changed = false;
@@ -166,7 +222,7 @@ function completarFechasFaltantes() {
   });
 
   if (changed) {
-    sheet.getRange(2, 14, dates.length, 1)
+    sheet.getRange(2, 15, dates.length, 1)
       .setValues(dates)
       .setNumberFormat('dd/MM/yyyy HH:mm');
   }
@@ -181,11 +237,11 @@ function registrarFechaAlEditar(e) {
   if (
     sheet.getName() !== SETTINGS.SHEET_NAME ||
     e.range.getRow() < 2 ||
-    e.range.getColumn() === 14
+    e.range.getColumn() === 15
   ) {
     return;
   }
-  sheet.getRange(e.range.getRow(), 14)
+  sheet.getRange(e.range.getRow(), 15)
     .setValue(new Date())
     .setNumberFormat('dd/MM/yyyy HH:mm');
 }
@@ -199,10 +255,7 @@ function prepararFotosDelCatalogo() {
   const lastRow = sheet.getLastRow();
   if (lastRow < 2) return;
 
-  const folderUrls = sheet
-    .getRange(2, 9, lastRow - 1, 1)
-    .getDisplayValues()
-    .flat();
+  const folderUrls = getFolderUrls_(sheet, 2, lastRow - 1);
 
   folderUrls.forEach(url => {
     const folderId = extractDriveId_(url);
@@ -264,12 +317,16 @@ function addProduct_(product, images) {
   }
 
   const sheet = getSheet_();
-  ensureHeaders_(sheet);
+  migrateSchema_(sheet);
   const code = getNextCode_(sheet);
   const parent = DriveApp.getFolderById(
     SETTINGS.CATALOG_FOLDER_ID
   );
-  const folderName = sanitize_(`${code} - ${product.producto}`);
+  const folderName = buildFolderName_(
+    code,
+    product.categoria,
+    product.producto
+  );
   const matching = parent.getFoldersByName(folderName);
   const folder = matching.hasNext()
     ? matching.next()
@@ -295,6 +352,7 @@ function addProduct_(product, images) {
   const row = [
     code,
     product.categoria,
+    product.subcategoria || '',
     product.producto,
     Number(product.cantidadPack) || 1,
     product.descripcion,
@@ -311,9 +369,9 @@ function addProduct_(product, images) {
 
   sheet.appendRow(row);
   const lastRow = sheet.getLastRow();
-  sheet.getRange(lastRow, 10, 1, 4)
+  sheet.getRange(lastRow, 11, 1, 4)
     .setNumberFormat('$ #,##0.00');
-  sheet.getRange(lastRow, 14)
+  sheet.getRange(lastRow, 15)
     .setNumberFormat('dd/MM/yyyy HH:mm');
 
   return {
@@ -324,9 +382,122 @@ function addProduct_(product, images) {
   };
 }
 
+function updateProduct_(product, images) {
+  const code = String(product.codigo || '').trim();
+  if (!/^3DB/i.test(code)) {
+    throw new Error('El producto a editar no tiene un código 3DB válido.');
+  }
+  if (!product.categoria || !product.producto || !product.descripcion) {
+    throw new Error(
+      'Completá categoría, producto y descripción.'
+    );
+  }
+
+  const sheet = getSheet_();
+  migrateSchema_(sheet);
+  const lastRow = sheet.getLastRow();
+  const codes = sheet
+    .getRange(2, 1, Math.max(lastRow - 1, 1), 1)
+    .getDisplayValues()
+    .flat()
+    .map(value => String(value).trim().toUpperCase());
+  const index = codes.indexOf(code.toUpperCase());
+  if (index === -1) {
+    throw new Error(`No se encontró ${code} en la planilla.`);
+  }
+
+  const rowNumber = index + 2;
+  const parent = DriveApp.getFolderById(
+    SETTINGS.CATALOG_FOLDER_ID
+  );
+  const currentFolderUrl = getFolderUrls_(
+    sheet,
+    rowNumber,
+    1
+  )[0];
+  let folder = null;
+  const folderId = extractDriveId_(currentFolderUrl);
+
+  if (folderId) {
+    try {
+      folder = DriveApp.getFolderById(folderId);
+    } catch (_) {
+      folder = null;
+    }
+  }
+
+  const folderName = buildFolderName_(
+    code,
+    product.categoria,
+    product.producto
+  );
+  if (!folder) {
+    const matching = parent.getFoldersByName(folderName);
+    folder = matching.hasNext()
+      ? matching.next()
+      : parent.createFolder(folderName);
+  }
+  if (folder.getName() !== folderName) {
+    folder.setName(folderName);
+  }
+  makeFolderPublic_(folder);
+
+  const existingImageCount = getImageFiles_(folder).length;
+  images.forEach((image, imageIndex) => {
+    if (!image.data || !image.mimeType) return;
+    const ordinal = existingImageCount + imageIndex + 1;
+    const suffix = existingImageCount === 0 && imageIndex === 0
+      ? '01-PRINCIPAL'
+      : String(ordinal).padStart(2, '0');
+    const extension = extensionFor_(image.mimeType);
+    const file = folder.createFile(Utilities.newBlob(
+      Utilities.base64Decode(image.data),
+      image.mimeType,
+      `${code}-${suffix}.${extension}`
+    ));
+    makeFilePublic_(file);
+  });
+
+  const row = [
+    code,
+    product.categoria,
+    product.subcategoria || '',
+    product.producto,
+    Number(product.cantidadPack) || 1,
+    product.descripcion,
+    product.material || 'PLA',
+    product.tamano || '',
+    product.stl || '',
+    folder.getUrl(),
+    parseMoney_(product.precioCosto),
+    parseDecimal_(product.beneficio, 1.2),
+    parseMoney_(product.precioSugerido),
+    parseMoney_(product.precioVenta),
+    new Date()
+  ];
+
+  sheet.getRange(rowNumber, 1, 1, HEADERS.length).setValues([row]);
+  const linkedText = SpreadsheetApp.newRichTextValue()
+    .setText('Abrir fotos')
+    .setLinkUrl(folder.getUrl())
+    .build();
+  sheet.getRange(rowNumber, 10).setRichTextValue(linkedText);
+  sheet.getRange(rowNumber, 11, 1, 4)
+    .setNumberFormat('$ #,##0.00');
+  sheet.getRange(rowNumber, 15)
+    .setNumberFormat('dd/MM/yyyy HH:mm');
+
+  return {
+    ok: true,
+    code,
+    updated: true,
+    folderUrl: folder.getUrl()
+  };
+}
+
 function listProducts_() {
   const sheet = getSheet_();
-  ensureHeaders_(sheet);
+  migrateSchema_(sheet);
   if (sheet.getLastRow() < 2) return [];
 
   // getValues conserva 6000 como número. getDisplayValues podía convertir
@@ -334,28 +505,39 @@ function listProducts_() {
   const values = sheet
     .getRange(2, 1, sheet.getLastRow() - 1, HEADERS.length)
     .getValues();
+  const folderUrls = getFolderUrls_(
+    sheet,
+    2,
+    sheet.getLastRow() - 1
+  );
 
   return values
-    .filter(row => row[0] && row[2])
-    .map(row => ({
-      codigo: String(row[0]),
-      categoria: String(row[1] || ''),
-      producto: String(row[2] || ''),
-      cantidadPack: Number(row[3]) || 1,
-      descripcion: String(row[4] || ''),
-      material: String(row[5] || ''),
-      tamano: String(row[6] || ''),
-      stl: String(row[7] || ''),
-      fotos: String(row[8] || ''),
-      fotoPrincipal: getPrincipalImageUrl_(row[8]),
-      precioCosto: parseMoney_(row[9]),
-      beneficio: parseDecimal_(row[10], 1.2),
-      precioSugerido: parseMoney_(row[11]),
-      precioVenta: parseMoney_(row[12]),
-      fechaActualizacion: row[13] instanceof Date
-        ? row[13].toISOString()
-        : String(row[13] || '')
-    }));
+    .map((row, index) => {
+      const code = String(row[0] || '').trim();
+      const images = getProductImageUrls_(folderUrls[index]);
+      return {
+        codigo: code,
+        categoria: String(row[1] || ''),
+        subcategoria: String(row[2] || ''),
+        producto: String(row[3] || '') || code,
+        cantidadPack: Number(row[4]) || 1,
+        descripcion: String(row[5] || ''),
+        material: String(row[6] || ''),
+        tamano: String(row[7] || ''),
+        stl: String(row[8] || ''),
+        carpetaFotos: folderUrls[index],
+        imagenes: images,
+        fotoPrincipal: images[0] || '',
+        precioCosto: parseMoney_(row[10]),
+        beneficio: parseDecimal_(row[11], 1.2),
+        precioSugerido: parseMoney_(row[12]),
+        precioVenta: parseMoney_(row[13]),
+        fechaActualizacion: row[14] instanceof Date
+          ? row[14].toISOString()
+          : String(row[14] || '')
+      };
+    })
+    .filter(product => /^3DB/i.test(product.codigo));
 }
 
 function getSheet_() {
@@ -366,7 +548,22 @@ function getSheet_() {
     spreadsheet.insertSheet(SETTINGS.SHEET_NAME);
 }
 
-function ensureHeaders_(sheet) {
+function migrateSchema_(sheet) {
+  const currentHeaders = sheet
+    .getRange(1, 1, 1, Math.max(sheet.getLastColumn(), 4))
+    .getDisplayValues()[0]
+    .map(value => String(value).trim());
+
+  // La tabla anterior tenía Producto en C. Insertar una columna conserva
+  // todos los datos y fórmulas existentes.
+  if (
+    currentHeaders[2] !== 'Sub categoría' &&
+    currentHeaders[2] !== 'Subcategoría' &&
+    currentHeaders[2] === 'Producto'
+  ) {
+    sheet.insertColumnAfter(2);
+  }
+
   sheet.getRange(1, 1, 1, HEADERS.length).setValues([HEADERS]);
 }
 
@@ -386,17 +583,36 @@ function getNextCode_(providedSheet) {
   return `${SETTINGS.CODE_PREFIX}${String(max + 1).padStart(3, '0')}`;
 }
 
-function getPrincipalImageUrl_(folderUrl) {
+function getProductImageUrls_(folderUrl) {
   const folderId = extractDriveId_(folderUrl);
-  if (!folderId) return '';
+  if (!folderId) return [];
   try {
     const folder = DriveApp.getFolderById(folderId);
     const files = getImageFiles_(folder);
-    if (!files.length) return '';
-    return driveImageUrl_(files[0].getId());
+    return files.map(file => driveImageUrl_(file.getId()));
   } catch (_) {
-    return '';
+    return [];
   }
+}
+
+function getProductImagesByCode_(requestedCode) {
+  const code = String(requestedCode || '').trim().toUpperCase();
+  if (!/^3DB/.test(code)) return [];
+
+  const sheet = getSheet_();
+  migrateSchema_(sheet);
+  if (sheet.getLastRow() < 2) return [];
+
+  const codes = sheet
+    .getRange(2, 1, sheet.getLastRow() - 1, 1)
+    .getDisplayValues()
+    .flat()
+    .map(value => String(value).trim().toUpperCase());
+  const index = codes.indexOf(code);
+  if (index === -1) return [];
+
+  const folderUrl = getFolderUrls_(sheet, index + 2, 1)[0];
+  return getProductImageUrls_(folderUrl);
 }
 
 function getImageFiles_(folder) {
@@ -404,7 +620,12 @@ function getImageFiles_(folder) {
   const iterator = folder.getFiles();
   while (iterator.hasNext()) {
     const file = iterator.next();
-    if (String(file.getMimeType()).indexOf('image/') === 0) {
+    const mimeType = String(file.getMimeType()).toLowerCase();
+    const fileName = String(file.getName()).toLowerCase();
+    if (
+      mimeType.indexOf('image/') === 0 ||
+      /\.(jpe?g|png|webp|gif|heic|heif|avif|bmp)$/i.test(fileName)
+    ) {
       files.push(file);
     }
   }
@@ -449,6 +670,41 @@ function driveImageUrl_(fileId) {
 function extractDriveId_(url) {
   const match = String(url || '').match(/[-\w]{25,}/);
   return match ? match[0] : '';
+}
+
+function getFolderUrls_(sheet, startRow, rowCount) {
+  if (rowCount < 1) return [];
+  const range = sheet.getRange(startRow, 10, rowCount, 1);
+  const richValues = range.getRichTextValues();
+  const plainValues = range.getDisplayValues();
+
+  return richValues.map((row, index) => {
+    const richText = row[0];
+    let link = richText ? richText.getLinkUrl() : '';
+
+    // También admite enlaces aplicados solo a una parte del texto.
+    if (!link && richText) {
+      const runs = richText.getRuns();
+      for (let runIndex = 0; runIndex < runs.length; runIndex++) {
+        const runLink = runs[runIndex].getLinkUrl();
+        if (runLink) {
+          link = runLink;
+          break;
+        }
+      }
+    }
+
+    // Y admite celdas creadas con =HYPERLINK("url"; "Abrir fotos").
+    if (!link) {
+      const formula = range.getCell(index + 1, 1).getFormula();
+      const formulaMatch = String(formula).match(
+        /HYPERLINK\(\s*["']([^"']+)["']/i
+      );
+      if (formulaMatch) link = formulaMatch[1];
+    }
+
+    return String(link || plainValues[index][0] || '').trim();
+  });
 }
 
 function parseMoney_(value) {
@@ -499,6 +755,12 @@ function sanitize_(value) {
     .replace(/[\\/:*?"<>|#%{}]/g, '-')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+function buildFolderName_(code, category, productName) {
+  return sanitize_(
+    `${code} - ${category} - ${productName}`
+  );
 }
 
 function json_(data) {
