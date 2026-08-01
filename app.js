@@ -218,7 +218,10 @@ existingSelect.addEventListener("change", () => {
     item.codigo === selectedCode
   );
   existingSelect.value = selectedCode;
-  if (product) populateProduct(product);
+  if (product) {
+    populateProduct(product);
+    loadExistingImages(product.codigo);
+  }
 });
 
 form.addEventListener("input", updateSuggested);
@@ -279,7 +282,10 @@ form.addEventListener("submit", async event => {
       );
       resetForm();
       existingSelect.value = result.code;
-      if (updated) populateProduct(updated);
+      if (updated) {
+        populateProduct(updated);
+        loadExistingImages(updated.codigo);
+      }
     } else {
       resetForm();
       document.querySelector("#next-code").textContent =
@@ -301,6 +307,20 @@ async function loadProducts() {
   if (!result.ok) throw new Error(result.error);
   products = result.products || [];
   populateProductOptions();
+}
+
+async function loadExistingImages(code) {
+  const apiUrl = window.BACKDRAFT_CONFIG?.apiUrl?.trim();
+  if (!apiUrl || !code) return;
+  try {
+    const response = await fetch(
+      `${apiUrl}?action=images&code=${encodeURIComponent(code)}`
+    );
+    const result = await response.json();
+    if (result.ok && editingCode === code) {
+      renderExistingPhotos(result.images || []);
+    }
+  } catch (_) {}
 }
 
 async function loadNextCode() {

@@ -5,6 +5,8 @@ const SETTINGS = {
   CODE_PREFIX: '3DB-'
 };
 
+const API_VERSION = '2026-07-29-schema-by-header-v2';
+
 // Estas son las únicas columnas utilizadas por el sistema.
 const HEADERS = [
   'Código',
@@ -28,20 +30,33 @@ function doGet(e) {
   try {
     const action = String((e.parameter && e.parameter.action) || 'list');
     if (action === 'nextCode') {
-      return json_({ok: true, code: getNextCode_()});
+      return json_({
+        ok: true,
+        version: API_VERSION,
+        code: getNextCode_()
+      });
     }
     if (action === 'health') {
-      return json_({ok: true, message: '3D Backdraft API activa'});
+      return json_({
+        ok: true,
+        version: API_VERSION,
+        message: '3D Backdraft API activa'
+      });
     }
     if (action === 'images') {
       return json_({
         ok: true,
+        version: API_VERSION,
         images: getProductImagesByCode_(
           String(e.parameter.code || '')
         )
       });
     }
-    return json_({ok: true, products: listProducts_()});
+    return json_({
+      ok: true,
+      version: API_VERSION,
+      products: listProducts_()
+    });
   } catch (error) {
     return json_({ok: false, error: error.message});
   }
@@ -500,41 +515,43 @@ function listProducts_() {
   migrateSchema_(sheet);
   if (sheet.getLastRow() < 2) return [];
 
+  const columns = getColumnMap_(sheet);
   // getValues conserva 6000 como número. getDisplayValues podía convertir
   // "$6,000.00" en 6 según la configuración regional.
   const values = sheet
     .getRange(2, 1, sheet.getLastRow() - 1, HEADERS.length)
     .getValues();
-  const folderUrls = getFolderUrls_(
-    sheet,
-    2,
-    sheet.getLastRow() - 1
-  );
-
   return values
-    .map((row, index) => {
-      const code = String(row[0] || '').trim();
-      const images = getProductImageUrls_(folderUrls[index]);
+    .map(row => {
+      const code = String(row[columns.codigo] || '').trim();
       return {
         codigo: code,
-        categoria: String(row[1] || ''),
-        subcategoria: String(row[2] || ''),
-        producto: String(row[3] || '') || code,
-        cantidadPack: Number(row[4]) || 1,
-        descripcion: String(row[5] || ''),
-        material: String(row[6] || ''),
-        tamano: String(row[7] || ''),
-        stl: String(row[8] || ''),
-        carpetaFotos: folderUrls[index],
-        imagenes: images,
-        fotoPrincipal: images[0] || '',
-        precioCosto: parseMoney_(row[10]),
-        beneficio: parseDecimal_(row[11], 1.2),
-        precioSugerido: parseMoney_(row[12]),
-        precioVenta: parseMoney_(row[13]),
-        fechaActualizacion: row[14] instanceof Date
-          ? row[14].toISOString()
-          : String(row[14] || '')
+        categoria: String(row[columns.categoria] || ''),
+        subcategoria: String(row[columns.subcategoria] || ''),
+        producto: String(row[columns.producto] || '') || code,
+        cantidadPack:
+          Number(row[columns.unidadPack]) || 1,
+        descripcion: String(row[columns.descripcion] || ''),
+        material: String(row[columns.material] || ''),
+        tamano: String(row[columns.tamano] || ''),
+        stl: String(row[columns.stl] || ''),
+        // Las fotos se solicitan recién cuando una tarjeta entra en pantalla
+        // o se abre el detalle. Esto evita recorrer más de 100 carpetas aquí.
+        imagenes: [],
+        fotoPrincipal: '',
+        precioCosto: parseMoney_(row[columns.precioCosto]),
+        beneficio: parseDecimal_(
+          row[columns.beneficio],
+          1.2
+        ),
+        precioSugerido: parseMoney_(
+          row[columns.precioSugerido]
+        ),
+        precioVenta: parseMoney_(row[columns.precioVenta]),
+        fechaActualizacion:
+          row[columns.fechaActualizacion] instanceof Date
+            ? row[columns.fechaActualizacion].toISOString()
+            : String(row[columns.fechaActualizacion] || '')
       };
     })
     .filter(product => /^3DB/i.test(product.codigo));
@@ -565,6 +582,58 @@ function migrateSchema_(sheet) {
   }
 
   sheet.getRange(1, 1, 1, HEADERS.length).setValues([HEADERS]);
+}
+
+function getColumnMap_(sheet) {
+  const headers = sheet
+    .getRange(1, 1, 1, sheet.getLastColumn())
+    .getDisplayValues()[0];
+  const normalized = headers.map(normalizeHeader_);
+
+  const find = (names, fallback) => {
+    for (let index = 0; index < names.length; index++) {
+      const position = normalized.indexOf(
+        normalizeHeader_(names[index])
+      );
+      if (position !== -1) return position;
+    }
+    return fallback;
+  };
+
+  return {
+    codigo: find(['Código'], 0),
+    categoria: find(['Categoría'], 1),
+    subcategoria: find(
+      ['Sub categoría', 'Subcategoría'],
+      2
+    ),
+    producto: find(['Producto'], 3),
+    unidadPack: find(
+      ['Unidad/Pack', 'Unidad Pack'],
+      4
+    ),
+    descripcion: find(['Descripción'], 5),
+    material: find(['Material'], 6),
+    tamano: find(['Tamaño'], 7),
+    stl: find(['STL'], 8),
+    fotos: find(['FOTOS', 'Fotos'], 9),
+    precioCosto: find(['Precio de costo'], 10),
+    beneficio: find(['Beneficio'], 11),
+    precioSugerido: find(['Precio sugerido'], 12),
+    precioVenta: find(['PRECIO VENTA', 'Precio venta'], 13),
+    fechaActualizacion: find(
+      ['Fecha actualización'],
+      14
+    )
+  };
+}
+
+function normalizeHeader_(value) {
+  return String(value || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-zA-Z0-9]/g, '')
+    .toLowerCase();
 }
 
 function getNextCode_(providedSheet) {
@@ -599,6 +668,15 @@ function getProductImagesByCode_(requestedCode) {
   const code = String(requestedCode || '').trim().toUpperCase();
   if (!/^3DB/.test(code)) return [];
 
+  const cache = CacheService.getScriptCache();
+  const cacheKey = `product-images-${code}`;
+  const cached = cache.get(cacheKey);
+  if (cached) {
+    try {
+      return JSON.parse(cached);
+    } catch (_) {}
+  }
+
   const sheet = getSheet_();
   migrateSchema_(sheet);
   if (sheet.getLastRow() < 2) return [];
@@ -612,7 +690,9 @@ function getProductImagesByCode_(requestedCode) {
   if (index === -1) return [];
 
   const folderUrl = getFolderUrls_(sheet, index + 2, 1)[0];
-  return getProductImageUrls_(folderUrl);
+  const images = getProductImageUrls_(folderUrl);
+  cache.put(cacheKey, JSON.stringify(images), 120);
+  return images;
 }
 
 function getImageFiles_(folder) {
@@ -672,9 +752,14 @@ function extractDriveId_(url) {
   return match ? match[0] : '';
 }
 
-function getFolderUrls_(sheet, startRow, rowCount) {
+function getFolderUrls_(sheet, startRow, rowCount, photoColumn) {
   if (rowCount < 1) return [];
-  const range = sheet.getRange(startRow, 10, rowCount, 1);
+  const range = sheet.getRange(
+    startRow,
+    photoColumn || 10,
+    rowCount,
+    1
+  );
   const richValues = range.getRichTextValues();
   const plainValues = range.getDisplayValues();
 
